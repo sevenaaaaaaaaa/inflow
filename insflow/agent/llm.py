@@ -140,8 +140,21 @@ class LLMGateway:
     def __init__(self, api_key: str | None = None, base_url: str | None = None,
                  model: str | None = None, budget: BudgetLedger | None = None,
                  workspace_id: str = ""):
-        self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
-        self.base_url = (base_url or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")).rstrip("/")
+        from ..core.openflow_sdk import resolve_ai_proxy_config
+
+        self.workspace_id = workspace_id or os.environ.get("INSFLOW_WORKSPACE_ID", "")
+        direct_key = api_key or os.environ.get("OPENAI_API_KEY", "")
+        proxy = resolve_ai_proxy_config("insight-flow", tenant=self.workspace_id)
+        self._proxy_url: str = ""
+        self._proxy_headers: dict[str, str] = {}
+        if proxy and (not direct_key or os.environ.get("OPENFLOW_AI_PROXY_URL")):
+            self.api_key = proxy["token"]
+            self.base_url = proxy["url"]
+            self._proxy_url = proxy["url"]
+            self._proxy_headers = dict(proxy["headers"])
+        else:
+            self.api_key = direct_key
+            self.base_url = (base_url or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")).rstrip("/")
         self.model = model or os.environ.get("INSFLOW_AGENT_MODEL", "gpt-4o-mini")
         self.model_cheap = os.environ.get("INSFLOW_AGENT_MODEL_CHEAP", "") or self.model
         self.model_strong = os.environ.get("INSFLOW_AGENT_MODEL_STRONG", "") or self.model
@@ -149,7 +162,6 @@ class LLMGateway:
             self.degrade_at = float(os.environ.get("INSFLOW_AGENT_DEGRADE_AT", "0.7"))
         except ValueError:
             self.degrade_at = 0.7
-        self.workspace_id = workspace_id or os.environ.get("INSFLOW_WORKSPACE_ID", "")
         self.budget = budget or BudgetLedger(
             max_cost_usd=float(os.environ.get("INSFLOW_AGENT_BUDGET_USD", "5.0"))
         )
@@ -222,11 +234,13 @@ class LLMGateway:
             payload["tool_choice"] = "auto"
 
         start = time.monotonic()
+        endpoint = self._proxy_url or f"{self.base_url}/chat/completions"
+        headers = dict(self._proxy_headers) if self._proxy_url else {"Authorization": f"Bearer {self.api_key}"}
         async with httpx.AsyncClient() as client:
             resp = await client.post(
-                f"{self.base_url}/chat/completions",
+                endpoint,
                 json=payload,
-                headers={"Authorization": f"Bearer {self.api_key}"},
+                headers=headers,
                 timeout=60.0,
             )
             resp.raise_for_status()
@@ -303,9 +317,11 @@ class LLMGateway:
         start = time.monotonic()
         usage: dict = {}
         out_chars = 0
+        endpoint = self._proxy_url or f"{self.base_url}/chat/completions"
+        headers = dict(self._proxy_headers) if self._proxy_url else {"Authorization": f"Bearer {self.api_key}"}
         async with httpx.AsyncClient() as client, client.stream(
-                "POST", f"{self.base_url}/chat/completions", json=payload,
-                headers={"Authorization": f"Bearer {self.api_key}"},
+                "POST", endpoint, json=payload,
+                headers=headers,
                 timeout=120.0) as resp:
             resp.raise_for_status()
             async for line in resp.aiter_lines():

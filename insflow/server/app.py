@@ -103,6 +103,21 @@ async def no_store_middleware(request, call_next):
 
 @app.middleware("http")
 async def saas_guard(request, call_next):
+    # OpenFlow Platform v3 ForwardAuth 签名头优先解析（与独立 SaaS 登录共存）
+    from ..core.openflow_sdk import verify_forward_auth_from_env
+
+    fa_actor = verify_forward_auth_from_env(request.headers)
+    if fa_actor is not None:
+        request.state.openflow_actor = fa_actor
+        request.state.user = {
+            "id": fa_actor.actor_id,
+            "email": fa_actor.email,
+            "role": "admin" if fa_actor.is_admin else (fa_actor.role or "analyst"),
+            "workspace_id": fa_actor.tenant,
+            "auth_source": "openflow_forward_auth",
+        }
+        return await call_next(request)
+
     if _os.environ.get("INSFLOW_SAAS", "") != "1":
         return await call_next(request)
     path = request.url.path
